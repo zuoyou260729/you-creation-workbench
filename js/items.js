@@ -3,7 +3,7 @@
    ========================================== */
 (function () {
   'use strict';
-  window.APP_VERSION = 'v140';   // 与 sw.js 的 CACHE 版本保持一致，用于同步弹窗显示
+  window.APP_VERSION = 'v141';   // 与 sw.js 的 CACHE 版本保持一致，用于同步弹窗显示
 
   // 移动端视图判断（与 app.js 的 isMobile 同步：<=767px 走底部标签栏 + 系统返回手势）
   const isMobileView = () => !!(window.matchMedia && window.matchMedia('(max-width: 767px)').matches);
@@ -773,12 +773,15 @@
   function getItemTotalIn(item){
     return getItemBatches(item).reduce((s,b)=>s+(Number(b.quantity)||0),0);
   }
-  function getItemTotalUsed(item){
-    return getItemUsings(item).reduce((s,u)=>s+(Number(u.quantity)||0),0);
-  }
-  // v140：批次维度的 已取用 / 已退库 / 剩余
-  function getBatchUsedQty(item, batchId){
+  // v141：已取用 = 取用记录 − 已退库（退库核销的是「已取用」那部分；未取用的不动）
+  function getBatchRawUsedQty(item, batchId){
     return getItemUsings(item).filter(u=>u.batchId===batchId).reduce((s,u)=>s+(Number(u.quantity)||0),0);
+  }
+  function getItemTotalUsed(item){
+    return getItemBatches(item).reduce((s,b)=>s+getBatchUsedQty(item,b.id),0);
+  }
+  function getBatchUsedQty(item, batchId){
+    return Math.max(0, getBatchRawUsedQty(item, batchId) - getBatchRetiredQty(item, batchId));
   }
   function getBatchRetiredQty(item, batchId){
     return getItemRetireLogs(item).filter(r=>r.batchId===batchId).reduce((s,r)=>s+(Number(r.quantity)||0),0);
@@ -890,7 +893,8 @@
     if(days<=0) days=1;              // 过期后才开封 → 至少按 1 天，避免除 0
     const usings=getItemUsings(item);
     const usedValue=all.reduce((s,b)=>{
-      const used=usings.filter(u=>u.batchId===b.id).reduce((x,u)=>x+(Number(u.quantity)||0),0);
+      // v141：已退库的已取用不参与日均
+      const used=Math.max(0, usings.filter(u=>u.batchId===b.id).reduce((x,u)=>x+(Number(u.quantity)||0),0) - getBatchRetiredQty(item,b.id));
       return s+batchUnitPrice(b)*used;
     },0);
     if(usedValue<=0) return 0;   // 没有已取用的物品 → 日均成本为 0
@@ -2393,7 +2397,7 @@
       // 重算兼容字段（单价/总价/库存）
       const totalQty=getItemTotalIn(owner);
       owner.qty=totalQty;
-      owner.stockQty=Math.max(0,totalQty-getItemTotalUsed(owner));
+      owner.stockQty=getItemCurrentStock(owner);
       owner.totalPrice=owner.batches.reduce((s,b)=>s+(Number(b.totalPrice)||0),0);
     }
     save();
@@ -3363,9 +3367,8 @@
     mergeSameDayBatches(item);
     // 重算兼容字段
     const totalQty=getItemTotalIn(item);
-    const used=getItemTotalUsed(item);
     item.qty=totalQty;
-    item.stockQty=Math.max(0,totalQty-used);
+    item.stockQty=getItemCurrentStock(item);
     item.totalPrice=item.batches.reduce((s,b)=>s+(Number(b.totalPrice)||0),0);
     item.price=totalQty>0?item.totalPrice/totalQty:0;
     item.avgPrice=item.price;
@@ -3403,7 +3406,7 @@
     retireTargetItem=item;
     const batches=getItemBatches(item);
     if(!batches.length){ showToast('该物品暂无入库批次'); return; }
-    const withRem=batches.filter(b=>getBatchRemaining(item,b)>0).sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+    const withRem=batches.filter(b=>getBatchUsedQty(item,b.id)>0).sort((a,b)=>(b.date||'').localeCompare(a.date||''));
     const sorted=batches.slice().sort((a,b)=>(b.date||'').localeCompare(a.date||''));
     const pick=(withRem.length?withRem:sorted)[0];
     retireSelectedBatch=pick?pick.id:'';
@@ -3419,22 +3422,22 @@
   function updateRetireUI(){
     const it=retireTargetItem; if(!it) return;
     const b=getItemBatches(it).find(x=>x.id===retireSelectedBatch);
-    const rem=b?getBatchRemaining(it,b):0;
-    const bEl=$('#iRetireBatch'); if(bEl) bEl.textContent=b?`${b.id}（可退 ${rem}${it.unit||'件'}）`:'请选择批次';
+    const can=b?getBatchUsedQty(it,b.id):0;   // v141：可退 = 已取用（退的是用掉的那部分）
+    const bEl=$('#iRetireBatch'); if(bEl) bEl.textContent=b?`${b.id}（可退 ${can}${it.unit||'件'}）`:'请选择批次';
     const dEl=$('#iRetireDateText'); if(dEl) dEl.textContent=formatDateDot(retireSelectedDate||todayStr());
     const allBtn=$('#iRetireAllBtn');
-    if(allBtn){ allBtn.textContent=`整批退（剩余 ${rem} 件）`; allBtn.disabled=!b||rem<=0; }
+    if(allBtn){ allBtn.textContent=`整批退（已取用 ${can} 件）`; allBtn.disabled=!b||can<=0; }
   }
   function renderRetireBatchList(){
     const it=retireTargetItem; if(!it) return;
     const batches=getItemBatches(it).slice().sort((a,b)=>(b.date||'').localeCompare(a.date||''));
     const list=$('#iRetireBatchList'); if(!list) return;
     list.innerHTML=batches.map(b=>{
-      const rem=getBatchRemaining(it,b);
+      const can=getBatchUsedQty(it,b.id);
       const active=retireSelectedBatch===b.id;
-      return `<div class="i-bs-batch-item ${active?'active':''} ${rem<=0?'disabled':''}" data-id="${escapeHtml(b.id)}">
+      return `<div class="i-bs-batch-item ${active?'active':''} ${can<=0?'disabled':''}" data-id="${escapeHtml(b.id)}">
         <span class="i-bs-batch-name">${escapeHtml(b.id)}</span>
-        <span class="i-bs-batch-avail">${rem}件可退</span>
+        <span class="i-bs-batch-avail">${can}件可退</span>
       </div>`;
     }).join('');
     $$('.i-bs-batch-item', list).forEach(el=>{
@@ -3453,14 +3456,15 @@
     if(qty<=0){ showToast('请输入退库数量'); return; }
     const b=getItemBatches(it).find(x=>x.id===retireSelectedBatch);
     if(!b){ showToast('请选择批次'); return; }
-    const rem=getBatchRemaining(it,b);
-    if(qty>rem){ showToast(`该批次最多可退 ${rem} 件`); return; }
+    const can=getBatchUsedQty(it,b.id);   // v141：最多退「已取用」的数量
+    if(qty>can){ showToast(`该批次已取用 ${can} 件，最多可退 ${can} 件`); return; }
     const q=Number(b.quantity)||0;
     const tp=Number(b.totalPrice)||(Number(b.unitPrice||0)*q);
     const amount=Math.round((q>0?(tp/q)*qty:0)*100)/100;
     if(!Array.isArray(it.retireLogs)) it.retireLogs=[];
     it.retireLogs.push({ batchId:b.id, date:retireSelectedDate||todayStr(), quantity:Math.round(qty*10)/10, amount, note:($('#iRetireNote').value||'').trim() });
-    if(getBatchRemaining(it,b)<=0) b.retiredDate=retireSelectedDate||todayStr();
+    // 该批次：已取用已全部核销 且 已无剩余 → 结案（从今日移除）
+    if(getBatchRemaining(it,b)<=0 && getBatchUsedQty(it,b.id)<=0) b.retiredDate=retireSelectedDate||todayStr();
     it.updatedAt=new Date().toISOString();
     save();
     closeModal('iRetireModal'); hideTabbar(false);
@@ -3485,16 +3489,16 @@
     $('#iRetireAllBtn')?.addEventListener('click',()=>{
       const it=retireTargetItem; if(!it) return;
       const b=getItemBatches(it).find(x=>x.id===retireSelectedBatch); if(!b) return;
-      const rem=getBatchRemaining(it,b);
-      if(rem<=0){ showToast('该批次已无剩余可退'); return; }
-      $('#iRetireQty').value=String(rem);
+      const can=getBatchUsedQty(it,b.id);
+      if(can<=0){ showToast('该批次没有已取用可退'); return; }
+      $('#iRetireQty').value=String(can);
     });
     $('#iRetireQty')?.addEventListener('input', e=>{
       const it=retireTargetItem; if(!it) return;
       const b=getItemBatches(it).find(x=>x.id===retireSelectedBatch); if(!b) return;
-      const rem=getBatchRemaining(it,b);
+      const can=getBatchUsedQty(it,b.id);
       const v=Number(e.target.value)||0;
-      if(v>rem){ e.target.value=String(rem); showToast(`该批次最多可退 ${rem} 件`); }
+      if(v>can){ e.target.value=String(can); showToast(`该批次最多可退 ${can} 件`); }
     });
     $('#iRetireNote')?.addEventListener('input', e=>{ $('#iRetireNoteCount').textContent=e.target.value.length; });
     $('#iRetireCancel')?.addEventListener('click',()=>{ closeModal('iRetireModal'); hideTabbar(false); });
@@ -3515,8 +3519,18 @@
     $('#iUsedUpNo')?.addEventListener('click',()=>{ closeModal('iUsedUpModal'); hideTabbar(false); });
     $('#iUsedUpYes')?.addEventListener('click',()=>{
       if(usedUpItem && usedUpBatch){
-        usedUpBatch.retiredDate=todayStr();
-        usedUpItem.updatedAt=new Date().toISOString();
+        // v141：标记已用完 = 核销该批已取用 + 结案
+        const it=usedUpItem, b=usedUpBatch, today=todayStr();
+        const used=getBatchUsedQty(it,b.id);
+        if(used>0){
+          const q=Number(b.quantity)||0;
+          const tp=Number(b.totalPrice)||(Number(b.unitPrice||0)*q);
+          const amount=Math.round((q>0?(tp/q)*used:0)*100)/100;
+          if(!Array.isArray(it.retireLogs)) it.retireLogs=[];
+          it.retireLogs.push({ batchId:b.id, date:today, quantity:used, amount, note:'已用完' });
+        }
+        b.retiredDate=today;
+        it.updatedAt=new Date().toISOString();
         save();
         showToast('已标记为用完');
       }
@@ -3557,15 +3571,16 @@
     updateDoneAmount();
   }
   function updateDoneAmount(){
-    let amt=0;
+    let amt=0, cnt=0;
     $$('#iDoneList input:checked').forEach(cb=>{
       const r=doneRows[+cb.dataset.i]; if(!r) return;
+      const used=getBatchUsedQty(r.item, r.batch.id);
       const q=Number(r.batch.quantity)||0;
       const tp=Number(r.batch.totalPrice)||(Number(r.batch.unitPrice||0)*q);
-      if(q>0 && r.rem>0) amt+=(tp/q)*r.rem;
+      if(q>0 && used>0){ amt+=(tp/q)*used; cnt+=used; }
     });
     const el=$('#iDoneAmount');
-    if(el) el.textContent=amt>0?`本次核减资产 ¥${amt.toFixed(2)}`:'所选批次已无剩余库存';
+    if(el) el.textContent=cnt>0?`本次核销已取用 ${cnt} 件 · 金额 ¥${amt.toFixed(2)}`:'所选批次没有已取用可核销';
   }
   function confirmDone(withShop){
     const g=doneGroup; if(!g) return;
@@ -3574,13 +3589,13 @@
     const today=todayStr();
     checked.forEach(r=>{
       const it=r.item, b=r.batch;
-      const rem=getBatchRemaining(it,b);
-      if(rem>0){
+      const used=getBatchUsedQty(it,b.id);   // v141：核销的是「已取用」的数量
+      if(used>0){
         const q=Number(b.quantity)||0;
         const tp=Number(b.totalPrice)||(Number(b.unitPrice||0)*q);
-        const amount=Math.round((q>0?(tp/q)*rem:0)*100)/100;
+        const amount=Math.round((q>0?(tp/q)*used:0)*100)/100;
         if(!Array.isArray(it.retireLogs)) it.retireLogs=[];
-        it.retireLogs.push({ batchId:b.id, date:today, quantity:rem, amount, note:'已用完' });
+        it.retireLogs.push({ batchId:b.id, date:today, quantity:used, amount, note:'已用完' });
       }
       if(!b.retiredDate) b.retiredDate=today;
       it.updatedAt=new Date().toISOString();
@@ -3734,7 +3749,7 @@
     if(!note||!txt) return;
     const unit=item.unit||'件';
     const inQty=getItemTotalIn(item), usedQty=getItemTotalUsed(item);
-    const stock=Math.max(0, inQty-usedQty);
+    const stock=getItemCurrentStock(item);
     const key=groupKeyOf(item);
     const g=(groupItems(state.items).groups||[]).find(x=>x.key===key);
     const sibs=g?g.items.filter(it=>it!==item):[];
