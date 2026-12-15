@@ -3,7 +3,7 @@
    ========================================== */
 (function () {
   'use strict';
-  window.APP_VERSION = 'v139';   // 与 sw.js 的 CACHE 版本保持一致，用于同步弹窗显示
+  window.APP_VERSION = 'v140';   // 与 sw.js 的 CACHE 版本保持一致，用于同步弹窗显示
 
   // 移动端视图判断（与 app.js 的 isMobile 同步：<=767px 走底部标签栏 + 系统返回手势）
   const isMobileView = () => !!(window.matchMedia && window.matchMedia('(max-width: 767px)').matches);
@@ -762,26 +762,59 @@
     const path=getCategoryPath(item.categoryId||'');
     return `${item.name}|${path.primaryId}|${path.secondaryId||''}|${item.icon||'📦'}`;
   }
-  // 有效批次 = 未退库的批次（退库日期为空，或退库日期 > 今天）
+  // 有效批次 = 未结案的批次（退库/结案日期为空，或结案日期 > 今天）
   function getActiveBatches(item){
     const today=todayStr();
     return getItemBatches(item).filter(b=>!(b.retiredDate && b.retiredDate<=today));
   }
   function getItemUsings(item){ return Array.isArray(item.usings)?item.usings:[]; }
+  // v140：退库流水（与 usings 同构）：{ batchId, date, quantity, amount, note }
+  function getItemRetireLogs(item){ return Array.isArray(item.retireLogs)?item.retireLogs:[]; }
   function getItemTotalIn(item){
     return getItemBatches(item).reduce((s,b)=>s+(Number(b.quantity)||0),0);
   }
   function getItemTotalUsed(item){
     return getItemUsings(item).reduce((s,u)=>s+(Number(u.quantity)||0),0);
   }
-  function getItemCurrentStock(item){
-    return Math.max(0, getItemTotalIn(item)-getItemTotalUsed(item));
+  // v140：批次维度的 已取用 / 已退库 / 剩余
+  function getBatchUsedQty(item, batchId){
+    return getItemUsings(item).filter(u=>u.batchId===batchId).reduce((s,u)=>s+(Number(u.quantity)||0),0);
   }
-  // 批次可用数量 = 该批次总数 - 该批次已取用数量
+  function getBatchRetiredQty(item, batchId){
+    return getItemRetireLogs(item).filter(r=>r.batchId===batchId).reduce((s,r)=>s+(Number(r.quantity)||0),0);
+  }
+  // v140：旧数据兼容 —— 有 retiredDate(≤今天) 且没有任何退库流水 → 当时就是整批退库，剩余按 0
+  function batchIsLegacyRetired(item, b){
+    if(!b || !b.retiredDate) return false;
+    if(b.retiredDate > todayStr()) return false;
+    return getItemRetireLogs(item).every(r=>r.batchId!==b.id);
+  }
+  // v140：批次剩余 = 数量 − 已取用 − 已退库
+  function getBatchRemaining(item, b){
+    if(!b) return 0;
+    if(batchIsLegacyRetired(item,b)) return 0;
+    const q=Number(b.quantity)||0;
+    return Math.max(0, q - getBatchUsedQty(item,b.id) - getBatchRetiredQty(item,b.id));
+  }
+  function getItemRetiredTotal(item){
+    let s=0;
+    getItemBatches(item).forEach(b=>{
+      if(batchIsLegacyRetired(item,b)) s+=Math.max(0,(Number(b.quantity)||0)-getBatchUsedQty(item,b.id));
+      else s+=getBatchRetiredQty(item,b.id);
+    });
+    return s;
+  }
+  // v140：在用 = 未结案批次的已取用数量（结案/退库后自动归 0，历史仍保留在 usings）
+  function getItemInUseQty(item){
+    return getActiveBatches(item).reduce((s,b)=>s+getBatchUsedQty(item,b.id),0);
+  }
+  // v140：库存 = Σ 批次剩余（= 入库 − 已取用 − 已退库）
+  function getItemCurrentStock(item){
+    return getItemBatches(item).reduce((s,b)=>s+getBatchRemaining(item,b),0);
+  }
+  // 批次可处理数量（可再取用 / 可退库）
   function getBatchAvailableQty(item, batchId){
-    const total=(getItemBatches(item).find(b=>b.id===batchId)||{}).quantity||0;
-    const used=getItemUsings(item).filter(u=>u.batchId===batchId).reduce((s,u)=>s+(Number(u.quantity)||0),0);
-    return Math.max(0, total-used);
+    return getBatchRemaining(item, getItemBatches(item).find(b=>b.id===batchId));
   }
   // 入库天数：维护数据的当天为第 1 天。从最早批次日期到今天，含��日。
   function getItemHoldingDays(item){
@@ -844,7 +877,8 @@
   }
   function getItemDailyCost(item){
     const all=getActiveBatches(item);
-    const bs=all.filter(b=>b.expiryDate);
+    // v140：分母（截止日）锁定在「该物品所有批次的最早有效期」，不因退库/结案变化（避免退库把日均摊薄）
+    const bs=getItemBatches(item).filter(b=>b.expiryDate);
     const minExpBatch=bs.length?bs.map(b=>b.expiryDate).sort()[0]:'';
     // v127：已开封且填了 PAO → 分母截止日改取 min(包装有效期, 开封日+PAO)
     const paoEnd=paoExpiryOfItem(item);
@@ -962,7 +996,13 @@
       const totalIn=getItemTotalIn(item);
       const totalUsed=getItemTotalUsed(item);
       const currentStock=getItemCurrentStock(item);
-      const totalPrice=activeBatches.reduce((s,b)=>s+(Number(b.totalPrice)||(Number(b.unitPrice||0)*Number(b.quantity||0))),0);
+      // v140：资产 = 剩余库存价值 = Σ 批次总价 ÷ 批次数量 × 批次剩余（用掉/退掉的不算资产）
+      const totalPrice=batches.reduce((s,b)=>{
+        const q=Number(b.quantity)||0; if(q<=0) return s;
+        const rem=getBatchRemaining(item,b); if(rem<=0) return s;
+        const tp=Number(b.totalPrice)||(Number(b.unitPrice||0)*q);
+        return s+tp*(rem/q);
+      },0);
       const dailyCost=getItemDailyCost(item);
       if(activeBatches.length) avgDailyCost+=dailyCost;
 
@@ -1006,9 +1046,9 @@
       g.qty+=totalIn;
       g.totalPrice+=totalPrice;
       g.stockQty+=currentStock;
-      g.inUseQty+=totalUsed;
-      g.scrappedQty+=0;  // 新模型无 scrapped
-      g.retiredQty+=0;   // 新模型无 retired
+      g.inUseQty+=getItemInUseQty(item);   // v140：在用 = 未结案批次的已取用
+      g.scrappedQty+=0;
+      g.retiredQty+=getItemRetiredTotal(item);   // v140：激活退库数量
       g.dailyCost+=dailyCost;
       g.usageCount+=getItemUsings(item).length;
       g.maintenanceTotal+=Number(item.maintenanceTotal||0);   // v92：本组各物品累计维护支出之和
@@ -1219,8 +1259,7 @@
       <div class="i-list-stats">
         <div><strong>${g.stockQty}</strong>库存</div>
         <div><strong>${g.inUseQty}</strong>在用</div>
-        <div><strong>${g.scrappedQty}</strong>报废</div>
-        <div><strong>${g.retiredQty}</strong>退役</div>
+        <div><strong>${g.retiredQty}</strong>退库</div>
       </div>
       <div class="i-list-footer">
         ${g.pRule && !g.pRule.detailAvg
@@ -2117,6 +2156,7 @@
     const currentStock=g.currentStock||0;
     const totalIn=g.totalIn||0;
     const totalUsed=g.totalUsed||0;
+    const inUseQty=(g.items||[]).reduce((s,it)=>s+getItemInUseQty(it),0);   // v140：未结案批次的已取用
     const usagePct=totalIn>0?((totalUsed/totalIn)*100).toFixed(1):'0.0';
 
     renderDetailHeroIcon(g);
@@ -2152,9 +2192,9 @@
     $('#iDetailAvgPrice').textContent=formatMoney(g.avgPrice);
     $('#iDetailTotalPrice').textContent=formatMoney(g.totalPrice);
     $('#iDetailTotalQty').textContent=totalIn+' '+(item.unit||'件');   // v121：不再写死「件」
-    $('#iDetailInUse').textContent=totalUsed+' '+(item.unit||'件');   // v121：同上
+    $('#iDetailInUse').textContent=inUseQty+' '+(item.unit||'件');   // v121：同上；v140 用「未结案批次」的已取用
     // 当前状态：按「正在使用」数量判定 —— 0 件=待使用，≥1 件=现役中
-    $('#iDetailStatus').textContent=totalUsed<=0?'待使用':'现役中';
+    $('#iDetailStatus').textContent=inUseQty<=0?'待使用':'现役中';
     // 「首次入库时间」= 最早入库批次的日期（第一次填写的入库日期），纯展示，不再点击选批次
     const firstBatchDate=getItemBatches(item).map(b=>b.date).filter(Boolean).sort()[0];
     $('#iDetailFirstDate').textContent=firstBatchDate?formatDateDot(firstBatchDate):'--';
@@ -2223,7 +2263,7 @@
         if(action==='stock'){ openRestockModal(item); }
         else if(action==='use'){ openUseModal(item); }
         else if(action==='edit'){ openEditItem(item); }
-        else if(action==='share'){ showShareUnavailable(); }
+        else if(action==='retire'){ openRetireModal(item); }
         else if(action==='delete'){ confirmDeleteItem(item, g); }
       };
     });
@@ -2810,6 +2850,8 @@
     const today=todayStr();
     groups.forEach(g=>{
       if(!g.items||!g.items.length) return;
+      // v140：该物品所有批次都已结案/退库 → 从今日「待处理」移除
+      if(!(g.items||[]).some(it=>getActiveBatches(it).length>0)) return;
       const delta=groupExpiryDelta(g);
       const line=restockLineOf(g);
       const lowStock=line!=null && g.currentStock<=0;   // v136：库存=1 的移交「该备货」
@@ -3144,7 +3186,7 @@
     const row=todayRows[i];
     if(!row){ showToast('列表已更新，请重试'); return; }
     const g=row.g;
-    if(act==='use'){ todayQuickUse(g); return; }
+    if(act==='use'){ openDoneModal(g); return; }   // v140
     if(act==='buy'){
       if(shopHas(g)){ showToast('已在补货清单中'); return; }
       shopAdd(g);
@@ -3206,6 +3248,11 @@
   let useTargetItem=null;
   let useSelectedBatch=null;
   let useSelectedDate=null;
+  // v140：退库 / 用光提示 / 结案 弹窗状态
+  let retireTargetItem=null, retireSelectedBatch='', retireSelectedDate='';
+  let usedUpItem=null, usedUpBatch=null;
+  let doneGroup=null, doneRows=[];
+  let datePickCtx='use';   // 日期滚轮复用：'use' 取用日期 / 'retire' 退库日期
   /* ===== 补货入库（仅批量物品档案页显示） ===== */
   let restockTargetItem=null;
   function openRestockModal(item){
@@ -3351,6 +3398,204 @@
     openModal('iUseModal');
     hideTabbar(true);
   }
+  /* ===== v140：退库弹窗 ===== */
+  function openRetireModal(item){
+    retireTargetItem=item;
+    const batches=getItemBatches(item);
+    if(!batches.length){ showToast('该物品暂无入库批次'); return; }
+    const withRem=batches.filter(b=>getBatchRemaining(item,b)>0).sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+    const sorted=batches.slice().sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+    const pick=(withRem.length?withRem:sorted)[0];
+    retireSelectedBatch=pick?pick.id:'';
+    retireSelectedDate=todayStr();
+    $('#iRetireSub').textContent=`从指定批次退库「${item.name}」`;
+    $('#iRetireQty').value='';
+    $('#iRetireNote').value='';
+    $('#iRetireNoteCount').textContent='0';
+    updateRetireUI();
+    openModal('iRetireModal');
+    hideTabbar(true);
+  }
+  function updateRetireUI(){
+    const it=retireTargetItem; if(!it) return;
+    const b=getItemBatches(it).find(x=>x.id===retireSelectedBatch);
+    const rem=b?getBatchRemaining(it,b):0;
+    const bEl=$('#iRetireBatch'); if(bEl) bEl.textContent=b?`${b.id}（可退 ${rem}${it.unit||'件'}）`:'请选择批次';
+    const dEl=$('#iRetireDateText'); if(dEl) dEl.textContent=formatDateDot(retireSelectedDate||todayStr());
+    const allBtn=$('#iRetireAllBtn');
+    if(allBtn){ allBtn.textContent=`整批退（剩余 ${rem} 件）`; allBtn.disabled=!b||rem<=0; }
+  }
+  function renderRetireBatchList(){
+    const it=retireTargetItem; if(!it) return;
+    const batches=getItemBatches(it).slice().sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+    const list=$('#iRetireBatchList'); if(!list) return;
+    list.innerHTML=batches.map(b=>{
+      const rem=getBatchRemaining(it,b);
+      const active=retireSelectedBatch===b.id;
+      return `<div class="i-bs-batch-item ${active?'active':''} ${rem<=0?'disabled':''}" data-id="${escapeHtml(b.id)}">
+        <span class="i-bs-batch-name">${escapeHtml(b.id)}</span>
+        <span class="i-bs-batch-avail">${rem}件可退</span>
+      </div>`;
+    }).join('');
+    $$('.i-bs-batch-item', list).forEach(el=>{
+      el.addEventListener('click',()=>{
+        if(el.classList.contains('disabled')) return;
+        retireSelectedBatch=el.dataset.id;
+        updateRetireUI();
+        renderRetireBatchList();
+        closeModal('iRetireBatchModal');
+      });
+    });
+  }
+  function saveRetire(){
+    const it=retireTargetItem; if(!it) return;
+    const qty=Number($('#iRetireQty').value)||0;
+    if(qty<=0){ showToast('请输入退库数量'); return; }
+    const b=getItemBatches(it).find(x=>x.id===retireSelectedBatch);
+    if(!b){ showToast('请选择批次'); return; }
+    const rem=getBatchRemaining(it,b);
+    if(qty>rem){ showToast(`该批次最多可退 ${rem} 件`); return; }
+    const q=Number(b.quantity)||0;
+    const tp=Number(b.totalPrice)||(Number(b.unitPrice||0)*q);
+    const amount=Math.round((q>0?(tp/q)*qty:0)*100)/100;
+    if(!Array.isArray(it.retireLogs)) it.retireLogs=[];
+    it.retireLogs.push({ batchId:b.id, date:retireSelectedDate||todayStr(), quantity:Math.round(qty*10)/10, amount, note:($('#iRetireNote').value||'').trim() });
+    if(getBatchRemaining(it,b)<=0) b.retiredDate=retireSelectedDate||todayStr();
+    it.updatedAt=new Date().toISOString();
+    save();
+    closeModal('iRetireModal'); hideTabbar(false);
+    showToast(`已退库 ${qty} 件，核减 ¥${amount.toFixed(2)}`);
+    renderOverview(); renderTodayPage();
+    const { groups }=groupItems(state.items);
+    const g=groups.find(gg=>gg.items.includes(it));
+    if(g) showDetail(g);
+  }
+  function bindRetireEvents(){
+    $('#iRetireBatchRow')?.addEventListener('click',()=>{
+      if(!retireTargetItem) return;
+      renderRetireBatchList();
+      openModal('iRetireBatchModal'); hideTabbar(true);
+    });
+    $('#iRetireDateRow')?.addEventListener('click',()=>{
+      datePickCtx='retire';
+      const t=$('#iUseDateModal .i-bs-title'); if(t) t.textContent='选择退库日期';
+      renderUseDatePicker();
+      openModal('iUseDateModal'); hideTabbar(true);
+    });
+    $('#iRetireAllBtn')?.addEventListener('click',()=>{
+      const it=retireTargetItem; if(!it) return;
+      const b=getItemBatches(it).find(x=>x.id===retireSelectedBatch); if(!b) return;
+      const rem=getBatchRemaining(it,b);
+      if(rem<=0){ showToast('该批次已无剩余可退'); return; }
+      $('#iRetireQty').value=String(rem);
+    });
+    $('#iRetireQty')?.addEventListener('input', e=>{
+      const it=retireTargetItem; if(!it) return;
+      const b=getItemBatches(it).find(x=>x.id===retireSelectedBatch); if(!b) return;
+      const rem=getBatchRemaining(it,b);
+      const v=Number(e.target.value)||0;
+      if(v>rem){ e.target.value=String(rem); showToast(`该批次最多可退 ${rem} 件`); }
+    });
+    $('#iRetireNote')?.addEventListener('input', e=>{ $('#iRetireNoteCount').textContent=e.target.value.length; });
+    $('#iRetireCancel')?.addEventListener('click',()=>{ closeModal('iRetireModal'); hideTabbar(false); });
+    $('#iRetireConfirm')?.addEventListener('click', saveRetire);
+    $('#iRetireBatchCancel')?.addEventListener('click',()=>closeModal('iRetireBatchModal'));
+    $('#iRetireBatchConfirm')?.addEventListener('click',()=>closeModal('iRetireBatchModal'));
+  }
+
+  /* ===== v140：取用后「本批已用光」提示 ===== */
+  function openUsedUpPrompt(item, batch){
+    usedUpItem=item; usedUpBatch=batch;
+    const sub=$('#iUsedUpSub');
+    if(sub) sub.textContent=`「${batch.id}」已全部取用，标记为已用完？`;
+    openModal('iUsedUpModal');
+    hideTabbar(true);
+  }
+  function bindUsedUpEvents(){
+    $('#iUsedUpNo')?.addEventListener('click',()=>{ closeModal('iUsedUpModal'); hideTabbar(false); });
+    $('#iUsedUpYes')?.addEventListener('click',()=>{
+      if(usedUpItem && usedUpBatch){
+        usedUpBatch.retiredDate=todayStr();
+        usedUpItem.updatedAt=new Date().toISOString();
+        save();
+        showToast('已标记为用完');
+      }
+      closeModal('iUsedUpModal'); hideTabbar(false);
+      renderOverview(); renderTodayPage();
+      if(usedUpItem){
+        const { groups }=groupItems(state.items);
+        const g=groups.find(gg=>gg.items.includes(usedUpItem));
+        if(g) showDetail(g);
+      }
+    });
+  }
+
+  /* ===== v140：今日页「用完了」→ 结案弹窗 ===== */
+  function openDoneModal(g){
+    doneGroup=g; doneRows=[];
+    (g.items||[]).forEach(it=>{
+      getActiveBatches(it).forEach(b=>{
+        doneRows.push({ item:it, batch:b, rem:getBatchRemaining(it,b) });
+      });
+    });
+    if(!doneRows.length){ showToast('该物品没有可结案的批次'); return; }
+    renderDoneList();
+    openModal('iDoneModal'); hideTabbar(true);
+  }
+  function renderDoneList(){
+    const list=$('#iDoneList'); if(!list) return;
+    const unit=doneGroup?groupUnit(doneGroup):'件';
+    list.innerHTML=doneRows.map((r,i)=>{
+      const empty=r.rem<=0;
+      return `<label class="i-done-item">
+        <input type="checkbox" data-i="${i}" ${empty?'checked':''}>
+        <span class="i-done-name">${escapeHtml(r.batch.id)}</span>
+        <span class="i-done-rem">${empty?'已用光':'剩 '+r.rem+unit}</span>
+      </label>`;
+    }).join('');
+    $$('#iDoneList input[type=checkbox]').forEach(cb=>cb.addEventListener('change', updateDoneAmount));
+    updateDoneAmount();
+  }
+  function updateDoneAmount(){
+    let amt=0;
+    $$('#iDoneList input:checked').forEach(cb=>{
+      const r=doneRows[+cb.dataset.i]; if(!r) return;
+      const q=Number(r.batch.quantity)||0;
+      const tp=Number(r.batch.totalPrice)||(Number(r.batch.unitPrice||0)*q);
+      if(q>0 && r.rem>0) amt+=(tp/q)*r.rem;
+    });
+    const el=$('#iDoneAmount');
+    if(el) el.textContent=amt>0?`本次核减资产 ¥${amt.toFixed(2)}`:'所选批次已无剩余库存';
+  }
+  function confirmDone(withShop){
+    const g=doneGroup; if(!g) return;
+    const checked=$$('#iDoneList input:checked').map(cb=>doneRows[+cb.dataset.i]).filter(Boolean);
+    if(!checked.length){ showToast('请勾选批次'); return; }
+    const today=todayStr();
+    checked.forEach(r=>{
+      const it=r.item, b=r.batch;
+      const rem=getBatchRemaining(it,b);
+      if(rem>0){
+        const q=Number(b.quantity)||0;
+        const tp=Number(b.totalPrice)||(Number(b.unitPrice||0)*q);
+        const amount=Math.round((q>0?(tp/q)*rem:0)*100)/100;
+        if(!Array.isArray(it.retireLogs)) it.retireLogs=[];
+        it.retireLogs.push({ batchId:b.id, date:today, quantity:rem, amount, note:'已用完' });
+      }
+      if(!b.retiredDate) b.retiredDate=today;
+      it.updatedAt=new Date().toISOString();
+    });
+    save();
+    if(withShop && !shopHas(g)) shopAdd(g);
+    showToast(withShop?'已标记已用完，并加入补货清单':'已标记已用完');
+    closeModal('iDoneModal'); hideTabbar(false);
+    renderTodayPage(); renderOverview();
+  }
+  function bindDoneEvents(){
+    $('#iDoneNo')?.addEventListener('click',()=>confirmDone(false));
+    $('#iDoneYes')?.addEventListener('click',()=>confirmDone(true));
+  }
+
   function bindUseEvents(){
     $('#iUseBatchRow')?.addEventListener('click',()=>{
       if(!useTargetItem) return;
@@ -3359,6 +3604,8 @@
       hideTabbar(true);
     });
     $('#iUseDateRow')?.addEventListener('click',()=>{
+      datePickCtx='use';
+      const t=$('#iUseDateModal .i-bs-title'); if(t) t.textContent='选择取用日期';
       renderUseDatePicker();
       openModal('iUseDateModal');
       hideTabbar(true);
@@ -3394,8 +3641,18 @@
       });
     });
   }
+  function pickApplyDate(v){
+    if(datePickCtx==='retire'){
+      retireSelectedDate=v;
+      const el=$('#iRetireDateText'); if(el) el.textContent=formatDateDot(v);
+    }else{
+      useSelectedDate=v;
+      const el=$('#iUseDate'); if(el) el.textContent=formatDateDot(v);
+    }
+  }
   function renderUseDatePicker(){
-    const [y,m,d]=(useSelectedDate||todayStr()).split('-').map(Number);
+    const pickNow=(datePickCtx==='retire'?retireSelectedDate:useSelectedDate)||todayStr();
+    const [y,m,d]=pickNow.split('-').map(Number);
     temp.useDateY=y; temp.useDateM=m; temp.useDateD=d;
     const yearCol=$('#iUseDateYear'), monthCol=$('#iUseDateMonth'), dayCol=$('#iUseDateDay');
     yearCol.innerHTML='';
@@ -3403,7 +3660,7 @@
       const div=document.createElement('div');
       div.className='i-bs-date-item'+(i===y?' active':'');
       div.textContent=i+'年';
-      div.addEventListener('click',()=>{ temp.useDateY=i; useSelectedDate=`${i}-${String(temp.useDateM).padStart(2,'0')}-${String(Math.min(temp.useDateD,daysInMonth(i,temp.useDateM))).padStart(2,'0')}`; renderUseDatePicker(); });
+      div.addEventListener('click',()=>{ temp.useDateY=i; pickApplyDate(`${i}-${String(temp.useDateM).padStart(2,'0')}-${String(Math.min(temp.useDateD,daysInMonth(i,temp.useDateM))).padStart(2,'0')}`); renderUseDatePicker(); });
       yearCol.appendChild(div);
     }
     monthCol.innerHTML='';
@@ -3411,7 +3668,7 @@
       const div=document.createElement('div');
       div.className='i-bs-date-item'+(i===m?' active':'');
       div.textContent=i+'月';
-      div.addEventListener('click',()=>{ temp.useDateM=i; useSelectedDate=`${temp.useDateY}-${String(i).padStart(2,'0')}-${String(Math.min(temp.useDateD,daysInMonth(temp.useDateY,i))).padStart(2,'0')}`; renderUseDatePicker(); });
+      div.addEventListener('click',()=>{ temp.useDateM=i; pickApplyDate(`${temp.useDateY}-${String(i).padStart(2,'0')}-${String(Math.min(temp.useDateD,daysInMonth(temp.useDateY,i))).padStart(2,'0')}`); renderUseDatePicker(); });
       monthCol.appendChild(div);
     }
     dayCol.innerHTML='';
@@ -3420,7 +3677,7 @@
       const div=document.createElement('div');
       div.className='i-bs-date-item'+(i===d?' active':'');
       div.textContent=i+'日';
-      div.addEventListener('click',()=>{ temp.useDateD=i; useSelectedDate=`${temp.useDateY}-${String(temp.useDateM).padStart(2,'0')}-${String(i).padStart(2,'0')}`; renderUseDatePicker(); });
+      div.addEventListener('click',()=>{ temp.useDateD=i; pickApplyDate(`${temp.useDateY}-${String(temp.useDateM).padStart(2,'0')}-${String(i).padStart(2,'0')}`); renderUseDatePicker(); });
       dayCol.appendChild(div);
     }
     requestAnimationFrame(()=>{
@@ -3449,12 +3706,17 @@
     item.updatedAt=new Date().toISOString();
     save();
     showToast('已取用');
+    // v140：本次取用刚好把该批次用光 → 提示是否标记已用完
+    const emptiedBatch=getItemBatches(item).find(b=>b.id===useSelectedBatch);
+    const justEmptied=!!(emptiedBatch && getBatchRemaining(item, emptiedBatch)<=0 && !emptiedBatch.retiredDate);
     closeModal('iUseModal');
     hideTabbar(false);
     const { groups }=groupItems(state.items);
     const g=groups.find(gg=>gg.items.includes(item));
     if(g) showDetail(g);
     renderOverview();
+    renderTodayPage();
+    if(justEmptied) openUsedUpPrompt(item, emptiedBatch);
   }
 
   /* ===== 隐藏/恢复底部标签栏（弹窗时） ===== */
@@ -4962,6 +5224,9 @@
 
     // 新弹窗/编辑页事件绑定
     bindUseEvents();
+    bindRetireEvents();
+    bindUsedUpEvents();
+    bindDoneEvents();
     bindRestockEvents();
     bindEditEvents();
     bindBatchDateEvents();
