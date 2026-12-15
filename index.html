@@ -1036,7 +1036,7 @@
             <button class="i-detail-btns" id="iDetailRestockBtn" data-action="stock" data-page-node-id="2gpDjAZ1h8QcDnkAalDMy7"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="s5SLV4nbb6jV8SeB9rsh0x"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" data-page-node-id="n7kXVjMhTIsEIHQNNRJ4am"/><polyline points="7 10 12 15 17 10" data-page-node-id="lo09S0bJtEf74zLfgr2dqy"/><line x1="12" y1="15" x2="12" y2="3" data-page-node-id="jodM3IcVzt02TR8hgMZBCv"/></svg><span data-page-node-id="09dZ8cpQ0RCfflpZbgj4A4">入库</span></button>
             <button class="i-detail-btns" data-action="use" data-page-node-id="P4TzQ4UKpLm5zs7C9eYP28"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="5sLdW93uVvBkXaNs3Z1zNv"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" data-page-node-id="0ItBtiRjaJW1JqopNNuAEx"/></svg><span data-page-node-id="aziTiidNvE3UZKCckG6Bg1">取用</span></button>
             <button class="i-detail-btns" data-action="edit" data-page-node-id="w31jqQCn7mBfxb9VoSYkJo"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="sUPy9mIzsR53Rp4jRfJGXP"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" data-page-node-id="ypNJIJsnisMSlE7hJvdXGU"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" data-page-node-id="yK5F1G8DGWHtaDBcEHhFeD"/></svg><span data-page-node-id="iVbF5FbecD0ArsWcrWPMAl">编辑</span></button>
-            <button class="i-detail-btns" data-action="share" data-page-node-id="fTObzPonnbcJ92bhWoHClK"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="KiioOLgWrtpeGJXdpNuFGR"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" data-page-node-id="sPFoCuRSOZBVJs6QCLLsXs"/><polyline points="16 6 12 2 8 6" data-page-node-id="49EKNWrtGxUUT4qiQhYrm0"/><line x1="12" y1="2" x2="12" y2="15" data-page-node-id="sz0NW39lkvv6e0eQSC45fD"/></svg><span data-page-node-id="lmEfiv8ttxgAyoDSEOfIg4">分享</span></button>
+            <button class="i-detail-btns" data-action="retire" data-page-node-id="v140RetireBtn"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="v140RetireIcon"><path d="M20 12H9" data-page-node-id="v140RetireP1"/><polyline points="12 15 9 12 12 9" data-page-node-id="v140RetireP2"/><rect x="3" y="4" width="18" height="16" rx="2" data-page-node-id="v140RetireP3"/></svg><span data-page-node-id="v140RetireLbl">退库</span></button>
             <button class="i-detail-btns i-detail-btns-danger" data-action="delete" data-page-node-id="KoBu7OYOVEBVyYlp1iOWtj"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="k6bAX3GbN3BvXKkd7bRuhr"><polyline points="3 6 5 6 21 6" data-page-node-id="wxfHdFajE8RaDrcihadFMK"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" data-page-node-id="FcbMRdWGcklka43KcIpRtl"/></svg><span data-page-node-id="CebHNRtOCY56TvEwZV1xGq">删除</span></button>
           </div>
         </div>
@@ -1109,6 +1109,85 @@
           </div>
         </div>
 
+        <!-- v140：退库弹窗 -->
+        <div class="i-modal i-bottom-sheet" id="iRetireModal" data-page-node-id="v140RetireModal">
+          <div class="i-bottom-sheet-card" data-page-node-id="v140RetireCard">
+            <div class="i-bs-handle" data-page-node-id="v140RetireHandle"></div>
+            <div class="i-bs-icon" data-page-node-id="v140RetireTopIcon"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="v140RetireTopSvg"><path d="M20 12H9" data-page-node-id="v140RetireTopP1"/><polyline points="12 15 9 12 12 9" data-page-node-id="v140RetireTopP2"/><rect x="3" y="4" width="18" height="16" rx="2" data-page-node-id="v140RetireTopP3"/></svg></div>
+            <h3 class="i-bs-title" data-page-node-id="v140RetireTitle">退库</h3>
+            <p class="i-bs-sub" id="iRetireSub" data-page-node-id="v140RetireSub">从指定批次退库该物品</p>
+            <div class="i-bs-form" data-page-node-id="v140RetireForm">
+              <div class="i-bs-row" id="iRetireBatchRow" data-page-node-id="v140RetireBatchRow">
+                <span class="i-bs-label" data-page-node-id="v140RetireBatchLbl">退库批次</span>
+                <span class="i-bs-value i-bs-link" id="iRetireBatch" data-page-node-id="v140RetireBatchVal">请选择批次</span>
+                <span class="i-bs-arrow" data-page-node-id="v140RetireBatchArrow">›</span>
+              </div>
+              <div class="i-bs-row" id="iRetireDateRow" data-page-node-id="v140RetireDateRow">
+                <span class="i-bs-label" data-page-node-id="v140RetireDateLbl">退库日期</span>
+                <span class="i-bs-value" id="iRetireDateText" data-page-node-id="v140RetireDateVal"></span>
+                <span class="i-bs-arrow" data-page-node-id="v140RetireDateArrow">›</span>
+              </div>
+              <div class="i-bs-row" data-page-node-id="v140RetireQtyRow">
+                <span class="i-bs-label" data-page-node-id="v140RetireQtyLbl">退库数量</span>
+                <input type="number" class="i-bs-input" id="iRetireQty" placeholder="0" inputmode="decimal" step="0.1" min="0" data-page-node-id="v140RetireQty">
+              </div>
+              <button type="button" class="i-retire-all" id="iRetireAllBtn" data-page-node-id="v140RetireAllBtn">整批退（剩余 0 件）</button>
+              <div class="i-bs-textarea-wrap" data-page-node-id="v140RetireNoteWrap">
+                <textarea class="i-bs-textarea" id="iRetireNote" placeholder="选填" maxlength="300" data-page-node-id="v140RetireNote"></textarea>
+                <span class="i-bs-counter" data-page-node-id="v140RetireCounter"><span id="iRetireNoteCount" data-page-node-id="v140RetireNoteCount">0</span>/300</span>
+              </div>
+            </div>
+            <div class="i-bs-actions" data-page-node-id="v140RetireActions">
+              <button class="i-bs-btn i-bs-cancel" id="iRetireCancel" data-page-node-id="v140RetireCancel">取消</button>
+              <button class="i-bs-btn i-bs-confirm" id="iRetireConfirm" data-page-node-id="v140RetireConfirm">确认退库</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- v140：退库批次 选择 -->
+        <div class="i-modal i-bottom-sheet" id="iRetireBatchModal" data-page-node-id="v140RetireBatchModal">
+          <div class="i-bottom-sheet-card i-bs-card-narrow" data-page-node-id="v140RetireBatchCard">
+            <div class="i-bs-handle" data-page-node-id="v140RetireBatchHandle"></div>
+            <div class="i-bs-icon" data-page-node-id="v140RetireBatchTopIcon"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="v140RetireBatchTopSvg"><path d="M20 12H9" data-page-node-id="v140RetireBatchTopP1"/><polyline points="12 15 9 12 12 9" data-page-node-id="v140RetireBatchTopP2"/><rect x="3" y="4" width="18" height="16" rx="2" data-page-node-id="v140RetireBatchTopP3"/></svg></div>
+            <h3 class="i-bs-title" data-page-node-id="v140RetireBatchTitle">选择退库批次</h3>
+            <p class="i-bs-sub" data-page-node-id="v140RetireBatchSub">可退数量 = 批次数量 − 已取用 − 已退库</p>
+            <div class="i-bs-batch-list" id="iRetireBatchList" data-page-node-id="v140RetireBatchList"></div>
+            <div class="i-bs-actions" data-page-node-id="v140RetireBatchActions">
+              <button class="i-bs-btn i-bs-cancel" id="iRetireBatchCancel" data-page-node-id="v140RetireBatchCancel">取消</button>
+              <button class="i-bs-btn i-bs-confirm" id="iRetireBatchConfirm" data-page-node-id="v140RetireBatchConfirm">确定</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- v140：取用后「本批已用光」提示 -->
+        <div class="i-modal i-bottom-sheet" id="iUsedUpModal" data-page-node-id="v140UsedUpModal">
+          <div class="i-bottom-sheet-card i-bs-card-narrow" data-page-node-id="v140UsedUpCard">
+            <div class="i-bs-handle" data-page-node-id="v140UsedUpHandle"></div>
+            <div class="i-bs-icon" data-page-node-id="v140UsedUpIcon"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="v140UsedUpSvg"><polyline points="20 6 9 17 4 12" data-page-node-id="v140UsedUpP1"/></svg></div>
+            <h3 class="i-bs-title" data-page-node-id="v140UsedUpTitle">本批已用光</h3>
+            <p class="i-bs-sub" id="iUsedUpSub" data-page-node-id="v140UsedUpSub"></p>
+            <div class="i-bs-actions" data-page-node-id="v140UsedUpActions">
+              <button class="i-bs-btn i-bs-cancel" id="iUsedUpNo" data-page-node-id="v140UsedUpNo">暂不</button>
+              <button class="i-bs-btn i-bs-confirm" id="iUsedUpYes" data-page-node-id="v140UsedUpYes">标记已用完</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- v140：今日页「用完了」→ 结案弹窗 -->
+        <div class="i-modal i-bottom-sheet" id="iDoneModal" data-page-node-id="v140DoneModal">
+          <div class="i-bottom-sheet-card" data-page-node-id="v140DoneCard">
+            <div class="i-bs-handle" data-page-node-id="v140DoneHandle"></div>
+            <div class="i-bs-icon" data-page-node-id="v140DoneIcon"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="v140DoneSvg"><polyline points="20 6 9 17 4 12" data-page-node-id="v140DoneP1"/></svg></div>
+            <h3 class="i-bs-title" data-page-node-id="v140DoneTitle">标记已用完</h3>
+            <p class="i-bs-sub" id="iDoneSub" data-page-node-id="v140DoneSub">勾选要用完结案的批次</p>
+            <div class="i-done-list" id="iDoneList" data-page-node-id="v140DoneList"></div>
+            <div class="i-done-amount" id="iDoneAmount" data-page-node-id="v140DoneAmount"></div>
+            <div class="i-bs-actions" data-page-node-id="v140DoneActions">
+              <button class="i-bs-btn i-bs-cancel" id="iDoneNo" data-page-node-id="v140DoneNo">否</button>
+              <button class="i-bs-btn i-bs-confirm" id="iDoneYes" data-page-node-id="v140DoneYes">是 · 加入补货清单</button>
+            </div>
+          </div>
+        </div>
         <!-- 编辑���存品 子页（截图6/7） -->
         <!-- 入库批次日期 选择卡（任务4：库存档案卡片→选择批次查看入库日期） -->
         <div class="i-modal i-bottom-sheet" id="iBatchDateModal" data-page-node-id="Zla46OticALEELNu062mTe">
