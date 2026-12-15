@@ -462,7 +462,7 @@
 
 .i-list-stats {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);   /* v140：删「报废」，库存/在用/退库 3 格 */
   gap: 6px;
   text-align: center;
   font-size: 12px;
@@ -3250,3 +3250,50 @@ button.i-action-pin.active {
 .i-longterm-name { color: var(--i-text); }
 .i-longterm-stock { color: var(--i-text-ter); font-size: 13px; }
 .i-longterm-empty { padding: 14px 16px; color: var(--i-text-ter); font-size: 13px; }
+
+/* ==========================================================================
+   v140 退库：整批退快捷按钮 / 结案弹窗批次列表
+   ========================================================================== */
+.i-retire-all {
+  width: 100%;
+  margin: 2px 0 10px;
+  padding: 10px 12px;
+  border: 1px dashed var(--i-primary, #5C7A4E);
+  border-radius: 10px;
+  background: var(--i-primary-light, #E8F1E3);
+  color: var(--i-primary-dark, #4a6f3a);
+  font-size: 14px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.i-retire-all:disabled { opacity: .45; cursor: not-allowed; }
+
+.i-done-list {
+  max-height: 240px;
+  overflow-y: auto;
+  margin: 4px 0 8px;
+  border: 1px solid var(--i-border-light, #F4F4F4);
+  border-radius: 10px;
+}
+.i-done-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--i-border-light, #F4F4F4);
+  font-size: 14px;
+  color: var(--i-text, #222);
+  cursor: pointer;
+}
+.i-done-item:last-child { border-bottom: 0; }
+.i-done-item input[type="checkbox"] {
+  width: 18px; height: 18px; accent-color: var(--i-primary, #5C7A4E); flex: 0 0 auto;
+}
+.i-done-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.i-done-rem { flex: 0 0 auto; font-size: 13px; color: var(--i-text-ter, #999); }
+.i-done-amount {
+  margin: 2px 0 12px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--i-text-sec, #666);
+}
