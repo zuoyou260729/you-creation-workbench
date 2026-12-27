@@ -3,7 +3,7 @@
    ========================================== */
 (function () {
   'use strict';
-  window.APP_VERSION = 'v145';   // 与 sw.js 的 CACHE 版本保持一致，用于同步弹窗显示
+  window.APP_VERSION = 'v146';   // 与 sw.js 的 CACHE 版本保持一致，用于同步弹窗显示
 
   // 移动端视图判断（与 app.js 的 isMobile 同步：<=767px 走底部标签栏 + 系统返回手势）
   const isMobileView = () => !!(window.matchMedia && window.matchMedia('(max-width: 767px)').matches);
@@ -640,6 +640,8 @@
     if(migrateCatMoveV124()){ try{ save(); }catch(e){} }
     // v127：计量单位统一大写（ml→ML、l→L、g→G、kg→KG、mg→MG），幂等
     if(migrateUnitsV127()){ try{ save(); }catch(e){} }
+    // v146：退库流水拆分 usedQty/stockQty（幂等），老数据按当时已取用补账
+    if(migrateRetireLogsV146()){ try{ save(); }catch(e){} }
     // 回填缺失的 id/updatedAt（旧数据），并落盘，避免同步时整条被丢弃
     if(ensureSyncMeta()){ try{ save(); }catch(e){} }
     // v122：默认排序改为「分类+首字母」——老数据若还是旧的默认值（购买时间）则一次性切过来
@@ -741,6 +743,11 @@
     });
     item.batches=[...map.values()];
     item.batches.sort((a,b)=>(a.date||'').localeCompare(b.date||''));
+    // v146：合并进来的新货若落进「已结案(退库日期≤今天)」的批次且还有剩余 → 重新激活该批次
+    const today=todayStr();
+    item.batches.forEach(b=>{
+      if(b.retiredDate && b.retiredDate<=today && getBatchRemaining(item,b)>0) b.retiredDate='';
+    });
   }
   // 全量合并：遍历所有物品，把同一天的多个批次合并为一条（幂等，可在每次加载时调用）
   function consolidateAllBatches(){
@@ -773,20 +780,53 @@
   function getItemTotalIn(item){
     return getItemBatches(item).reduce((s,b)=>s+(Number(b.quantity)||0),0);
   }
-  // v142：退库核销「已取用」→ 物品级：有效已取用 = 原始已取用 − 已退库（未取用的不动）
+  // v142：退库核销「已取用」→ 物品级：有效已取用 = 原始已取用 − 已核销的已取用（未取用的不动）
+  // v146：退库流水拆成两笔账 —— usedQty=本笔核销的已取用，stockQty=本笔扣减的库存（quantity = 两者之和）。
+  //       只有「扣库存」才减剩余，历史退库不会再把后来补货入库的取用/剩余吞掉。
+  function retireLogUsedQty(r){
+    if(!r) return 0;
+    if(r.usedQty!=null) return Math.max(0, Number(r.usedQty)||0);
+    return Math.max(0, Number(r.quantity)||0);   // 兜底：旧流水未迁移时按「全是核销已取用」处理
+  }
+  function retireLogStockQty(r){
+    if(!r) return 0;
+    if(r.stockQty!=null) return Math.max(0, Number(r.stockQty)||0);
+    return Math.max(0, (Number(r.quantity)||0) - retireLogUsedQty(r));
+  }
   function getBatchRawUsedQty(item, batchId){
     return getItemUsings(item).filter(u=>u.batchId===batchId).reduce((s,u)=>s+(Number(u.quantity)||0),0);
   }
   function getItemRawUsed(item){
     return getItemUsings(item).reduce((s,u)=>s+(Number(u.quantity)||0),0);
   }
+  function getItemRetiredUsedTotal(item){
+    return getItemRetireLogs(item).reduce((s,r)=>s+retireLogUsedQty(r),0);
+  }
+  function getBatchRetireStockQty(item, batchId){
+    return getItemRetireLogs(item).filter(r=>r.batchId===batchId).reduce((s,r)=>s+retireLogStockQty(r),0);
+  }
   function getItemEffectiveUsed(item){
-    return Math.max(0, getItemRawUsed(item) - getItemRetiredTotal(item));
+    return Math.max(0, getItemRawUsed(item) - getItemRetiredUsedTotal(item));
   }
   function getItemTotalUsed(item){ return getItemEffectiveUsed(item); }
   function getBatchUsedQty(item, batchId){ return getBatchRawUsedQty(item, batchId); }
   function getBatchRetiredQty(item, batchId){
     return getItemRetireLogs(item).filter(r=>r.batchId===batchId).reduce((s,r)=>s+(Number(r.quantity)||0),0);
+  }
+  // v146：新增一条退库流水，自动拆分「核销已取用 usedQty」与「扣库存 stockQty」
+  function addRetireLog(item, batch, qty, date, note){
+    const R=Math.round((Number(qty)||0)*10)/10;
+    if(!item || !batch || R<=0) return null;
+    const effBefore=getItemEffectiveUsed(item);
+    const u=Math.min(R, Math.round(effBefore*10)/10);   // 先核销已取用
+    const s=Math.round((R-u)*10)/10;                    // 剩下的才扣库存
+    const q=Number(batch.quantity)||0;
+    const tp=Number(batch.totalPrice)||(Number(batch.unitPrice||0)*q);
+    const amount=Math.round((q>0?(tp/q)*R:0)*100)/100;
+    if(!Array.isArray(item.retireLogs)) item.retireLogs=[];
+    const log={ batchId:batch.id, date:date||todayStr(), quantity:R, usedQty:u, stockQty:s, amount, note:note||'' };
+    item.retireLogs.push(log);
+    return log;
   }
   // v144：该批次「还能退」的数量 = 批次数量 − 已退库（整批退用）
   function batchRetireCap(item, b){
@@ -799,16 +839,15 @@
     if(b.retiredDate > todayStr()) return false;
     return getItemRetireLogs(item).every(r=>r.batchId!==b.id);
   }
-  // v140：批次剩余 = 数量 − 已取用 − 已退库
+  // v140：批次剩余 = 数量 − 已取用 − 已退库（扣库存部分）
   function getBatchRemaining(item, b){
     if(!b) return 0;
     if(batchIsLegacyRetired(item,b)) return 0;
     const q=Number(b.quantity)||0;
-    // v144：剩余 = 数量 − 有效已取用 − 已退库（有效已取用 = max(0, 已取用−已退库)；退库多出的部分扣未取用库存）
+    // v146：剩余 = 数量 − 该批全部取用 − 该批退库里「扣库存」的部分（核销已取用的那部分不再重复扣库存）
     const raw=getBatchRawUsedQty(item,b.id);
-    const ret=getBatchRetiredQty(item,b.id);
-    const eff=Math.max(0, raw-ret);
-    return Math.max(0, q - eff - ret);
+    const stockRet=getBatchRetireStockQty(item,b.id);
+    return Math.max(0, q - raw - stockRet);
   }
   function getItemRetiredTotal(item){
     let s=0;
@@ -864,6 +903,37 @@
       getItemBatches(it).forEach(b=>{ const m=UNIT_ALIAS[b.unit]; if(m){ b.unit=m; ch=true; } });
     });
     return ch;
+  }
+  // v146：老退库流水（只有 quantity 没拆 usedQty/stockQty）一次性补账：
+  //   按流水日期回放「当时已有多少取用、前面已核销多少」，得出每笔里核销已取用 usedQty 与扣库存 stockQty
+  function migrateRetireLogsV146(){
+    let changed=false;
+    (state.items||[]).forEach(item=>{
+      const logs=getItemRetireLogs(item);
+      if(!logs.length) return;
+      const need=logs.some(r=>r && (r.usedQty==null || r.stockQty==null));
+      if(!need) return;
+      const usings=getItemUsings(item);
+      const rawUpTo=date=>usings.reduce((s,u)=>s+((u.date||'')<=date?(Number(u.quantity)||0):0),0);
+      let cancelled=0;
+      logs.forEach(r=>{
+        if(!r) return;
+        if(r.usedQty==null || r.stockQty==null){
+          const R=Math.max(0, Number(r.quantity)||0);
+          const avail=Math.max(0, rawUpTo(r.date||'') - cancelled);
+          const u=Math.min(R, Math.round(avail*10)/10);
+          r.usedQty=u;
+          r.stockQty=Math.max(0, Math.round((R-u)*10)/10);
+          changed=true;
+        }
+        cancelled+=Number(r.usedQty)||0;
+      });
+      // v146：老数据里「已退库结案 + 又同日补货」的批次（还有剩余）一并重新激活
+      getItemBatches(item).forEach(b=>{
+        if(b.retiredDate && b.retiredDate<=todayStr() && getBatchRemaining(item,b)>0){ b.retiredDate=''; changed=true; }
+      });
+    });
+    return changed;
   }
   /* ---- v127：开封后使用期限（PAO）—— 物品级，只存「时长」，不存日期 ----
      开封日 = 该物品最早一条取用记录的日期（用户定：开封=取用；删批次连带删取用，接受）
@@ -2188,6 +2258,9 @@
     // 例外：虚拟产品（会员订阅/账号密码）界面不展示批次（v107），不放入口。
     const vKindDetail=virtualKindFor(item.categoryId);
     $('#iDetailRestockBtn').classList.toggle('i-hide', !!vKindDetail);
+    // v146（C3）：虚拟产品不展示批次 → 「退库」按钮一并隐藏
+    const retireBtnDetail=document.querySelector('#iDetailBottomActions [data-action="retire"]');
+    if(retireBtnDetail) retireBtnDetail.classList.toggle('i-hide', !!vKindDetail);
     const starBtn=$('#iDetailStar');
     starBtn.classList.toggle('active', !!g.starred);
     // 收藏功能暂未启用：点击仅做居中提示
@@ -2211,8 +2284,9 @@
     $('#iDetailTotalQty').textContent=currentStock+' '+(item.unit||'件');   // v143：库存总量=当前剩余（入库−已取用−已退库）
     $('#iDetailTotalIn').textContent=totalIn+' '+(item.unit||'件');   // v145：入库总量（各批次入库数量合计）
     $('#iDetailInUse').textContent=inUseQty+' '+(item.unit||'件');   // v121：同上；v140 用「未结案批次」的已取用
-    // 当前状态：按「正在使用」数量判定 —— 0 件=待使用，≥1 件=现役中
-    $('#iDetailStatus').textContent=inUseQty<=0?'待使用':'现役中';
+    // 当前状态：v146（C2）全部批次都已结案 → 已完结；否则按「正在使用」数量判定：0 件=待使用，≥1 件=现役中
+    const allClosed=getItemBatches(item).length>0 && getActiveBatches(item).length===0;
+    $('#iDetailStatus').textContent=allClosed?'已完结':(inUseQty<=0?'待使用':'现役中');
     // 「首次入库时间」= 最早入库批次的日期（第一次填写的入库日期），纯展示，不再点击选批次
     const firstBatchDate=getItemBatches(item).map(b=>b.date).filter(Boolean).sort()[0];
     $('#iDetailFirstDate').textContent=firstBatchDate?formatDateDot(firstBatchDate):'--';
@@ -2389,12 +2463,13 @@
     const lines=[];
     const t=(note||'').toString().trim();
     if(t) lines.push(t);
-    // v145：该批次的每条退库记录（日期 + 数量）逐行追加显示
+    // v145：该批次的每条退库记录（日期 + 数量 + 备注）逐行追加显示
     if(item && b){
       getItemRetireLogs(item).filter(r=>r.batchId===b.id)
         .slice().sort((x,y)=>String(x.date||'').localeCompare(String(y.date||'')))
         .forEach(r=>{
-          lines.push(`${r.date?formatDateDot(r.date):'--'} 退库 ${r.quantity} 件`);
+          const rn=String(r.note||'').trim();
+          lines.push(`${r.date?formatDateDot(r.date):'--'} 退库 ${r.quantity} 件${rn?'（'+rn+'）':''}`);   // v146（C5）：带上退库备注
         });
     }
     el.textContent=lines.length?lines.join('\n'):'--';
@@ -2419,9 +2494,10 @@
       ? `「${owner.name}」仅剩这一个批次，删除后整个物品都将被移除（含其全部取用记录），确定删除？`
       : `确定删除「${owner.name}」的批次 ${batchId} 吗？\n该批次的取用记录会一并删除，其他批次不受影响。`;
     if(!confirm(msg)) return;
-    // 删除该批次 + 其取用记录（保证 总入库-已取用 口径一致）
+    // 删除该批次 + 其取用记录 + 其退库流水（v146 B2：保证 总入库-已取用-已退库 口径一致，避免残留流水继续核销已取用）
     owner.batches=getItemBatches(owner).filter(b=>b.id!==batchId);
     owner.usings=getItemUsings(owner).filter(u=>u.batchId!==batchId);
+    if(Array.isArray(owner.retireLogs)) owner.retireLogs=owner.retireLogs.filter(r=>r && r.batchId!==batchId);
     if(!owner.batches.length){
       // 批次清空 → 整物品移除，并写入墓碑，防止云端同步复活
       if(owner.id && !TOMB.includes(owner.id)) TOMB.push(owner.id);
@@ -2467,34 +2543,6 @@
       modal.addEventListener('click',e=>{ if(e.target===modal || e.target.closest('[data-close-modal]')) closeModal('iShareModal'); });
     }
     openModal('iShareModal');
-  }
-  function changeStatus(g, type){
-    if(type==='stock'){
-      // 入库：从第一个有退役/报废/在用的记录里回退 1 件到库存，或新增一件虚拟库存
-      const target=g.items.find(it=((it.retiredQty||0)+(it.scrappedQty||0)+(it.inUseQty||0))>0);
-      if(target){
-        if(target.inUseQty>0){ target.inUseQty-=1; target.stockQty=(target.stockQty||0)+1; }
-        else if(target.scrappedQty>0){ target.scrappedQty-=1; target.stockQty=(target.stockQty||0)+1; }
-        else if(target.retiredQty>0){ target.retiredQty-=1; target.stockQty=(target.stockQty||0)+1; }
-      } else {
-        // 没有可回退状态时，给首个物品加 1 库存
-        const first=g.items[0];
-        first.qty=(first.qty||0)+1;
-        first.stockQty=(first.stockQty||0)+1;
-      }
-    } else {
-      // 取用/报废/退役：从库存中消耗 1 件
-      const target=g.items.find(it=((it.stockQty||0))>0);
-      if(!target){ showToast('库存不足'); return; }
-      target.stockQty-=1;
-      if(type==='use') target.inUseQty=(target.inUseQty||0)+1;
-      if(type==='scrap') target.scrappedQty=(target.scrappedQty||0)+1;
-      if(type==='retire') target.retiredQty=(target.retiredQty||0)+1;
-    }
-    save();
-    showToast('状态已更新');
-    showDetail(g);
-    renderOverview();
   }
   function deleteItems(g){
     g.items.forEach(it=>{ if(it && it.id && !TOMB.includes(it.id)) TOMB.push(it.id); });
@@ -3493,11 +3541,8 @@
     if(!b){ showToast('请选择批次'); return; }
     const can=batchRetireCap(it,b);   // v144：上限 = 该批次数量 − 已退库
     if(qty>can){ showToast(`该批次最多可退 ${can} 件`); return; }
-    const q=Number(b.quantity)||0;
-    const tp=Number(b.totalPrice)||(Number(b.unitPrice||0)*q);
-    const amount=Math.round((q>0?(tp/q)*qty:0)*100)/100;
-    if(!Array.isArray(it.retireLogs)) it.retireLogs=[];
-    it.retireLogs.push({ batchId:b.id, date:retireSelectedDate||todayStr(), quantity:Math.round(qty*10)/10, amount, note:($('#iRetireNote').value||'').trim() });
+    // v146：拆账写入（先核销已取用，剩下扣库存）
+    addRetireLog(it, b, qty, retireSelectedDate||todayStr(), ($('#iRetireNote').value||'').trim());
     // 该批次：已取用已全部核销 且 已无剩余 → 结案（从今日移除）
     if(getBatchRemaining(it,b)<=0 && getItemEffectiveUsed(it)<=0) b.retiredDate=retireSelectedDate||todayStr();
     it.updatedAt=new Date().toISOString();
@@ -3562,11 +3607,7 @@
         const it=usedUpItem, b=usedUpBatch, today=todayStr();
         const used=Math.min(getBatchRawUsedQty(it,b.id), getItemEffectiveUsed(it));   // v142
         if(used>0){
-          const q=Number(b.quantity)||0;
-          const tp=Number(b.totalPrice)||(Number(b.unitPrice||0)*q);
-          const amount=Math.round((q>0?(tp/q)*used:0)*100)/100;
-          if(!Array.isArray(it.retireLogs)) it.retireLogs=[];
-          it.retireLogs.push({ batchId:b.id, date:today, quantity:used, amount, note:'已用完' });
+          addRetireLog(it, b, used, today, '已用完');   // v146：usedQty=used、stockQty=0
         }
         b.retiredDate=today;
         it.updatedAt=new Date().toISOString();
@@ -3636,11 +3677,7 @@
       const it=r.item, b=r.batch;
       const used=Math.min(getBatchRawUsedQty(it,b.id), getItemEffectiveUsed(it));   // v142：物品级有效已取用里核销
       if(used>0){
-        const q=Number(b.quantity)||0;
-        const tp=Number(b.totalPrice)||(Number(b.unitPrice||0)*q);
-        const amount=Math.round((q>0?(tp/q)*used:0)*100)/100;
-        if(!Array.isArray(it.retireLogs)) it.retireLogs=[];
-        it.retireLogs.push({ batchId:b.id, date:today, quantity:used, amount, note:'已用完' });
+        addRetireLog(it, b, used, today, '已用完');   // v146：usedQty=used、stockQty=0
       }
       if(!b.retiredDate) b.retiredDate=today;
       it.updatedAt=new Date().toISOString();
@@ -3834,6 +3871,11 @@
         }
       });
       (Array.isArray(o.usings)?o.usings:[]).forEach(u=>keep.usings.push({ ...u }));
+      // v146（B3）：退库流水一并合并，否则合并后已取用/退库口径会对不上
+      if(Array.isArray(o.retireLogs) && o.retireLogs.length){
+        if(!Array.isArray(keep.retireLogs)) keep.retireLogs=[];
+        o.retireLogs.forEach(r=>{ if(r) keep.retireLogs.push({ ...r }); });
+      }
       if(Array.isArray(o.photos) && o.photos.length){
         const cur=Array.isArray(keep.photos)?keep.photos:[];
         keep.photos=cur.concat(o.photos).filter((p,i,arr)=>arr.findIndex(x=>x.id===p.id)===i).slice(0,PHOTO_MAX);
@@ -4384,6 +4426,7 @@
       state.items=mergeByUpdatedAt(state.items, data.items);
       state.customCategories=mergeByUpdatedAt(state.customCategories, data.customCategories);
       applyTombstones();
+      migrateRetireLogsV146();   // v146：云端拉回来的老退库流水也补齐 usedQty/stockQty
       save();
       // v134：补货清单也参与同步（按 key 合并，保留在清单/已买状态）
       if(Array.isArray(data.shopping) && data.shopping.length){
