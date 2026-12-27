@@ -3,7 +3,7 @@
    ========================================== */
 (function () {
   'use strict';
-  window.APP_VERSION = 'v144';   // 与 sw.js 的 CACHE 版本保持一致，用于同步弹窗显示
+  window.APP_VERSION = 'v145';   // 与 sw.js 的 CACHE 版本保持一致，用于同步弹窗显示
 
   // 移动端视图判断（与 app.js 的 isMobile 同步：<=767px 走底部标签栏 + 系统返回手势）
   const isMobileView = () => !!(window.matchMedia && window.matchMedia('(max-width: 767px)').matches);
@@ -792,12 +792,6 @@
   function batchRetireCap(item, b){
     if(!item || !b) return 0;
     return Math.max(0, (Number(b.quantity)||0) - getBatchRetiredQty(item, b.id));
-  }
-  // v143：批次最近一次退库日期（退库流水里 latest；无流水回退 retiredDate）
-  function batchLastRetireDate(item, b){
-    if(!b) return '';
-    const ds=getItemRetireLogs(item).filter(r=>r.batchId===b.id && r.date).map(r=>r.date).sort();
-    return ds.length?ds[ds.length-1]:(b.retiredDate||'');
   }
   // v140：旧数据兼容 —— 有 retiredDate(≤今天) 且没有任何退库流水 → 当时就是整批退库，剩余按 0
   function batchIsLegacyRetired(item, b){
@@ -2215,6 +2209,7 @@
     $('#iDetailAvgPrice').textContent=formatMoney(g.avgPrice);
     $('#iDetailTotalPrice').textContent=formatMoney(g.totalPrice);
     $('#iDetailTotalQty').textContent=currentStock+' '+(item.unit||'件');   // v143：库存总量=当前剩余（入库−已取用−已退库）
+    $('#iDetailTotalIn').textContent=totalIn+' '+(item.unit||'件');   // v145：入库总量（各批次入库数量合计）
     $('#iDetailInUse').textContent=inUseQty+' '+(item.unit||'件');   // v121：同上；v140 用「未结案批次」的已取用
     // 当前状态：按「正在使用」数量判定 —— 0 件=待使用，≥1 件=现役中
     $('#iDetailStatus').textContent=inUseQty<=0?'待使用':'现役中';
@@ -2257,12 +2252,11 @@
       $('#iDetailInDate').textContent=formatDateDot(b.date);
       $('#iDetailProdDate').textContent=b.productionDate?formatDateDot(b.productionDate):(item.productionDate?formatDateDot(item.productionDate):'--');
       $('#iDetailExpiry').textContent=b.expiryDate?formatDateDot(b.expiryDate):'--';
-      const lrd=batchLastRetireDate(item,b);
-      $('#iDetailBatchRetired').textContent=lrd?formatDateDot(lrd):'--';
+      $('#iDetailBatchRetired').textContent=b.retiredDate?formatDateDot(b.retiredDate):'--';
       $('#iDetailBatchWarranty').textContent=b.warrantyDate?formatDateDot(b.warrantyDate):'--';
       $('#iDetailBatchQty').textContent=(Number(b.quantity)||0)+' '+(item.unit||'件');   // v121
       setDetailBatchRetiredQty(item,b);
-      setBatchNoteText(b.note);   // v91：带出该批次的备注说明
+      setBatchNoteText(b.note, item, b);   // v91：备注 + v145 退库记录
       setBatchDelBtn(true);   // 批次已选中且数据已加载 → 按钮可用
     }else{
       $('#iDetailBatchSel').textContent='请选择批次';
@@ -2371,12 +2365,11 @@
       $('#iDetailInDate').textContent=formatDateDot(b.date);
       $('#iDetailProdDate').textContent=b.productionDate?formatDateDot(b.productionDate):((owner&&owner.productionDate)?formatDateDot(owner.productionDate):'--');
       $('#iDetailExpiry').textContent=b.expiryDate?formatDateDot(b.expiryDate):'--';
-      const lrd2=batchLastRetireDate(owner,b);
-      $('#iDetailBatchRetired').textContent=lrd2?formatDateDot(lrd2):'--';
+      $('#iDetailBatchRetired').textContent=b.retiredDate?formatDateDot(b.retiredDate):'--';
       $('#iDetailBatchWarranty').textContent=b.warrantyDate?formatDateDot(b.warrantyDate):'--';
       $('#iDetailBatchQty').textContent=(Number(b.quantity)||0)+' '+((owner&&owner.unit)||'件');   // v121
       setDetailBatchRetiredQty(owner,b);
-      setBatchNoteText(b.note);   // v91：带出所选批次的备注说明
+      setBatchNoteText(b.note, owner, b);   // v91：备注 + v145 退库记录
       setBatchDelBtn(true);   // 批次已选中且数据已加载 → 「删除本批次数据」按钮变亮
       closeModal('iBatchDateModal'); hideTabbar(false);
     });
@@ -2390,11 +2383,21 @@
     const n=getBatchRetiredQty(item, b.id)||0;
     el.textContent=n+' '+(item.unit||'件');
   }
-  function setBatchNoteText(note){
+  function setBatchNoteText(note, item, b){
     const el=$('#iDetailBatchNote');
     if(!el) return;
+    const lines=[];
     const t=(note||'').toString().trim();
-    el.textContent=t||'--';
+    if(t) lines.push(t);
+    // v145：该批次的每条退库记录（日期 + 数量）逐行追加显示
+    if(item && b){
+      getItemRetireLogs(item).filter(r=>r.batchId===b.id)
+        .slice().sort((x,y)=>String(x.date||'').localeCompare(String(y.date||'')))
+        .forEach(r=>{
+          lines.push(`${r.date?formatDateDot(r.date):'--'} 退库 ${r.quantity} 件`);
+        });
+    }
+    el.textContent=lines.length?lines.join('\n'):'--';
   }
   // 按钮状态：未选择批次=灰色不可点；选中批次且数据加载后=可点
   function setBatchDelBtn(enabled){
@@ -3253,7 +3256,7 @@
       ['入库日期', formatDateDot(b.date)],
       ['生产日期', prod?formatDateDot(prod):'--'],
       ['有效期', b.expiryDate?formatDateDot(b.expiryDate):'--'],
-      ['退库日期', batchLastRetireDate(item,b)?formatDateDot(batchLastRetireDate(item,b)):'--'],
+      ['退库日期', b.retiredDate?formatDateDot(b.retiredDate):'--'],
       ['质保期', b.warrantyDate?formatDateDot(b.warrantyDate):'--']
     ];
     rows.push(['退库数量', String(getBatchRetiredQty(item, b.id)||0)+' '+(item.unit||'件')]);   // v143
