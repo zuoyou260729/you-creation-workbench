@@ -3,7 +3,7 @@
    ========================================== */
 (function () {
   'use strict';
-  window.APP_VERSION = 'v143';   // 与 sw.js 的 CACHE 版本保持一致，用于同步弹窗显示
+  window.APP_VERSION = 'v144';   // 与 sw.js 的 CACHE 版本保持一致，用于同步弹窗显示
 
   // 移动端视图判断（与 app.js 的 isMobile 同步：<=767px 走底部标签栏 + 系统返回手势）
   const isMobileView = () => !!(window.matchMedia && window.matchMedia('(max-width: 767px)').matches);
@@ -788,6 +788,11 @@
   function getBatchRetiredQty(item, batchId){
     return getItemRetireLogs(item).filter(r=>r.batchId===batchId).reduce((s,r)=>s+(Number(r.quantity)||0),0);
   }
+  // v144：该批次「还能退」的数量 = 批次数量 − 已退库（整批退用）
+  function batchRetireCap(item, b){
+    if(!item || !b) return 0;
+    return Math.max(0, (Number(b.quantity)||0) - getBatchRetiredQty(item, b.id));
+  }
   // v143：批次最近一次退库日期（退库流水里 latest；无流水回退 retiredDate）
   function batchLastRetireDate(item, b){
     if(!b) return '';
@@ -805,8 +810,11 @@
     if(!b) return 0;
     if(batchIsLegacyRetired(item,b)) return 0;
     const q=Number(b.quantity)||0;
-    // v142：库存只被「取用」消耗（退库核销已取用，不动未取用库存）
-    return Math.max(0, q - getBatchRawUsedQty(item,b.id));
+    // v144：剩余 = 数量 − 有效已取用 − 已退库（有效已取用 = max(0, 已取用−已退库)；退库多出的部分扣未取用库存）
+    const raw=getBatchRawUsedQty(item,b.id);
+    const ret=getBatchRetiredQty(item,b.id);
+    const eff=Math.max(0, raw-ret);
+    return Math.max(0, q - eff - ret);
   }
   function getItemRetiredTotal(item){
     let s=0;
@@ -3430,7 +3438,7 @@
     retireTargetItem=item;
     const batches=getItemBatches(item);
     if(!batches.length){ showToast('该物品暂无入库批次'); return; }
-    const withRem=batches.filter(b=>getBatchUsedQty(item,b.id)>0).sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+    const withRem=batches.filter(b=>batchRetireCap(item,b)>0).sort((a,b)=>(b.date||'').localeCompare(a.date||''));
     const sorted=batches.slice().sort((a,b)=>(b.date||'').localeCompare(a.date||''));
     const pick=(withRem.length?withRem:sorted)[0];
     retireSelectedBatch=pick?pick.id:'';
@@ -3446,23 +3454,22 @@
   function updateRetireUI(){
     const it=retireTargetItem; if(!it) return;
     const b=getItemBatches(it).find(x=>x.id===retireSelectedBatch);
-    const can=getItemEffectiveUsed(it);   // v142：可退 = 物品级有效已取用
+    const can=batchRetireCap(it,b);   // v144：可退 = 该批次数量 − 已退库
     const bEl=$('#iRetireBatch'); if(bEl) bEl.textContent=b?`${b.id}（可退 ${can}${it.unit||'件'}）`:'请选择批次';
     const dEl=$('#iRetireDateText'); if(dEl) dEl.textContent=formatDateDot(retireSelectedDate||todayStr());
     const allBtn=$('#iRetireAllBtn');
-    if(allBtn){ allBtn.textContent=`整批退（已取用 ${can} 件）`; allBtn.classList.toggle('is-empty', can<=0); allBtn.classList.remove('active'); }
+    if(allBtn){ allBtn.textContent=`该批次全部退库（${can} 件）`; allBtn.classList.toggle('is-empty', can<=0); allBtn.classList.remove('active'); }
   }
   function renderRetireBatchList(){
     const it=retireTargetItem; if(!it) return;
     const batches=getItemBatches(it).slice().sort((a,b)=>(b.date||'').localeCompare(a.date||''));
     const list=$('#iRetireBatchList'); if(!list) return;
     list.innerHTML=batches.map(b=>{
-      const can=getItemEffectiveUsed(it);
-      const usedB=getBatchRawUsedQty(it,b.id);
+      const can=batchRetireCap(it,b);
       const active=retireSelectedBatch===b.id;
       return `<div class="i-bs-batch-item ${active?'active':''} ${can<=0?'disabled':''}" data-id="${escapeHtml(b.id)}">
         <span class="i-bs-batch-name">${escapeHtml(b.id)}</span>
-        <span class="i-bs-batch-avail">已取用 ${usedB} 件</span>
+        <span class="i-bs-batch-avail">可退 ${can} 件</span>
       </div>`;
     }).join('');
     $$('.i-bs-batch-item', list).forEach(el=>{
@@ -3481,8 +3488,8 @@
     if(qty<=0){ showToast('请输入退库数量'); return; }
     const b=getItemBatches(it).find(x=>x.id===retireSelectedBatch);
     if(!b){ showToast('请选择批次'); return; }
-    const can=getItemEffectiveUsed(it);   // v142：物品级有效已取用
-    if(qty>can){ showToast(`已取用共 ${can} 件，最多可退 ${can} 件`); return; }
+    const can=batchRetireCap(it,b);   // v144：上限 = 该批次数量 − 已退库
+    if(qty>can){ showToast(`该批次最多可退 ${can} 件`); return; }
     const q=Number(b.quantity)||0;
     const tp=Number(b.totalPrice)||(Number(b.unitPrice||0)*q);
     const amount=Math.round((q>0?(tp/q)*qty:0)*100)/100;
@@ -3515,18 +3522,18 @@
       const it=retireTargetItem; if(!it) return;
       const b=getItemBatches(it).find(x=>x.id===retireSelectedBatch);
       if(!b){ showToast('请先选择退库批次'); return; }
-      const can=getItemEffectiveUsed(it);
-      if(can<=0){ showToast('没有已取用可退'); return; }
+      const can=batchRetireCap(it,b);
+      if(can<=0){ showToast('该批次已全部退库'); return; }
       $('#iRetireQty').value=String(can);
       $('#iRetireAllBtn').classList.add('active');
-      showToast('已选整批：'+can+' 件，请点「确认退库」');
+      showToast('已选中：该批次全部退库 '+can+' 件，请点「确认退库」');
     });
     $('#iRetireQty')?.addEventListener('input', e=>{
       const it=retireTargetItem; if(!it) return;
       const b=getItemBatches(it).find(x=>x.id===retireSelectedBatch); if(!b) return;
-      const can=getItemEffectiveUsed(it);
+      const can=batchRetireCap(it,b);
       const v=Number(e.target.value)||0;
-      if(v>can){ e.target.value=String(can); showToast(`最多可退 ${can} 件`); }
+      if(v>can){ e.target.value=String(can); showToast(`该批次最多可退 ${can} 件`); }
       $('#iRetireAllBtn')?.classList.remove('active');
     });
     $('#iRetireNote')?.addEventListener('input', e=>{ $('#iRetireNoteCount').textContent=e.target.value.length; });
