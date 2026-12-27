@@ -3301,3 +3301,6 @@ button.i-action-pin.active {
 /* v143：「整批退」按钮状态（选中反馈 / 无可退） */
 .i-retire-all.active { background: var(--i-primary, #5C7A4E); color: #fff; border-style: solid; }
 .i-retire-all.is-empty { opacity: .45; cursor: not-allowed; }
+
+/* v145：每批次档案「备注说明」多行显示（退库记录逐行追加） */
+#iDetailBatchNote { white-space: pre-wrap; }
